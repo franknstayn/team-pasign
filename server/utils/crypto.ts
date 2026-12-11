@@ -10,8 +10,12 @@ function secret() {
   return s
 }
 
+// Sessions are stateless: the signed payload is "<expiry>:<password fingerprint>", so changing
+// NUXT_ADMIN_PASSWORD (or NUXT_SESSION_SECRET) logs everyone out. Logout only clears this browser's cookie.
+const passwordFingerprint = () => sha256(`session:${useRuntimeConfig().adminPassword}`).slice(0, 16)
+
 export function signSession(expiresAt: number) {
-  const payload = String(expiresAt)
+  const payload = `${expiresAt}:${passwordFingerprint()}`
   return `${payload}.${createHmac('sha256', secret()).update(payload).digest('base64url')}`
 }
 
@@ -21,7 +25,9 @@ export function verifySession(value?: string) {
   if (!payload || !sig) return false
   const expected = createHmac('sha256', secret()).update(payload).digest('base64url')
   const a = Buffer.from(sig), b = Buffer.from(expected)
-  return a.length === b.length && timingSafeEqual(a, b) && Number(payload) > Date.now()
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false
+  const [expiry, fingerprint] = payload.split(':')
+  return Number(expiry) > Date.now() && fingerprint === passwordFingerprint()
 }
 
 export function safeEqual(a: string, b: string) {
