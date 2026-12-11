@@ -134,12 +134,24 @@ async function copy(url: string) {
   await navigator.clipboard.writeText(url)
   toast.add({ title: 'Link copied', color: 'success' })
 }
+const needsFinalize = computed(() => ['sent', 'finalizing'].includes(doc.value.status) && doc.value.signers.length > 0 && doc.value.signers.every((s: any) => s.signed_at))
+const finalizing = ref(false)
+async function retryFinalize() {
+  finalizing.value = true
+  try {
+    await $fetch(`/api/documents/${id}/finalize`, { method: 'POST' })
+    await refresh(); loadFromServer()
+    toast.add({ title: 'Signed PDF created', color: 'success' })
+  } catch (e: any) {
+    toast.add({ title: e?.data?.statusMessage || 'Could not create the signed PDF', color: 'error' })
+  } finally { finalizing.value = false }
+}
 const confirmDelete = ref(false)
 async function del() {
   await $fetch(`/api/documents/${id}`, { method: 'DELETE' })
   await navigateTo('/')
 }
-const statusColor = { draft: 'neutral', sent: 'warning', completed: 'success' } as const
+const statusColor = { draft: 'neutral', sent: 'warning', finalizing: 'info', completed: 'success' } as const
 const pages = computed(() => Array.from({ length: doc.value.page_count }, (_, i) => i + 1))
 </script>
 
@@ -206,6 +218,8 @@ const pages = computed(() => Array.from({ length: doc.value.page_count }, (_, i)
 
       <!-- Downloads -->
       <section class="space-y-2">
+        <UAlert v-if="needsFinalize" color="warning" variant="subtle" title="Everyone has signed" description="The signed PDF hasn't been created yet."
+          :actions="[{ label: 'Create signed PDF', loading: finalizing, onClick: retryFinalize }]" />
         <UButton v-if="doc.status === 'completed'" :href="`/api/documents/${id}/file?which=final&download=1`" external icon="i-lucide-download" block>Download signed PDF</UButton>
         <UButton :href="`/api/documents/${id}/file?download=1`" external variant="outline" color="neutral" icon="i-lucide-file-down" block>Download original</UButton>
         <div v-if="doc.final_sha256" class="text-[11px] text-muted break-all">Signed SHA-256: {{ doc.final_sha256 }}</div>

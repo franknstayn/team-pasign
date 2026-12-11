@@ -1,5 +1,14 @@
 // Fill one of the signer's own fields. The client sends only the value; the PDF is composed on the server.
-const SAVE_SQL = 'INSERT INTO saved_signatures (email, kind, png, updated_at) VALUES (?,?,?,?) ON CONFLICT(email, kind) DO UPDATE SET png = excluded.png, updated_at = excluded.updated_at'
+
+/** Today's date as YYYY-MM-DD in the signer's timezone (falls back to UTC if it isn't a valid IANA name). */
+function localDate(timeZone: unknown) {
+  const tz = typeof timeZone === 'string' && timeZone.length < 64 ? timeZone : 'UTC'
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  } catch {
+    return new Date().toISOString().slice(0, 10)
+  }
+}
 
 export default defineEventHandler(async (event) => {
   const { db, signer, doc } = await signerFromToken(getRouterParam(event, 'token')!)
@@ -8,21 +17,22 @@ export default defineEventHandler(async (event) => {
   const field = await db.get('SELECT * FROM fields WHERE id = ?', [getRouterParam(event, 'fieldId')!])
   if (!field || field.signer_id !== signer.id) throw createError({ statusCode: 403, statusMessage: 'This field is not assigned to you' })
 
-  const body = await readBody<{ value?: string; save?: boolean; useSaved?: boolean }>(event)
+  const body = await readBody<{ value?: string; save?: boolean; useSaved?: boolean; pin?: string; timeZone?: string }>(event)
   let value: string
   if (field.type === 'signature' || field.type === 'initials') {
     if (body.useSaved) {
-      // Saved signatures are looked up by this signer's own email only.
+      // Saved signatures are keyed by an unverified email, so using one needs the owner's PIN.
+      await requirePin(signer.email, body.pin)
       const saved = await db.get('SELECT png FROM saved_signatures WHERE email = ? AND kind = ?', [signer.email, field.type])
       if (!saved) throw createError({ statusCode: 404, statusMessage: 'No saved signature yet' })
       value = saved.png
     } else {
       value = String(body.value ?? '')
       await assertValidPng(value)
-      if (body.save) await db.run(SAVE_SQL, [signer.email, field.type, value, now()])
+      if (body.save) await saveSignature(signer.email, field.type, value, body.pin)
     }
   } else if (field.type === 'date') {
-    value = new Date().toISOString().slice(0, 10) // server date, not client-supplied
+    value = localDate(body.timeZone) // server clock, in the signer's timezone
   } else {
     value = String(body.value ?? '').trim().slice(0, 200)
     if (!value) throw createError({ statusCode: 400, statusMessage: 'Text is required' })

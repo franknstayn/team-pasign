@@ -1,12 +1,33 @@
 <script setup lang="ts">
 // Lets a signer draw, type, upload, or reuse a saved signature. Emits a trimmed transparent PNG.
-const props = defineProps<{ kind: 'signature' | 'initials'; signerName: string; saved?: string }>()
-const emit = defineEmits<{ apply: [payload: { value?: string; useSaved?: boolean; save: boolean }] }>()
+// Saved signatures are PIN-protected: `hasSaved` says one exists, `saved` is its image once unlocked.
+const props = defineProps<{
+  kind: 'signature' | 'initials'
+  signerName: string
+  hasSaved?: boolean
+  saved?: string
+  hasPin?: boolean
+  knownPin?: string
+  /** Always save (the "My signature" panel). */
+  saveOnly?: boolean
+  unlock?: (pin: string) => Promise<void>
+}>()
+const emit = defineEmits<{ apply: [payload: { value?: string; useSaved?: boolean; save: boolean; pin?: string }] }>()
 const open = defineModel<boolean>('open', { default: false })
 
-const tab = ref(props.saved ? 'saved' : 'draw')
-const save = ref(!props.saved)
+const showSavedTab = computed(() => !props.saveOnly && props.hasSaved)
+const tab = ref(showSavedTab.value ? 'saved' : 'draw')
+const save = ref(props.saveOnly || !props.hasSaved)
+const pin = ref('')
+const unlockPin = ref('')
+const unlocking = ref(false)
 const error = ref('')
+
+async function doUnlock() {
+  if (!props.unlock) return
+  unlocking.value = true; error.value = ''
+  try { await props.unlock(unlockPin.value) } catch (e: any) { error.value = e?.data?.statusMessage || 'Could not unlock' } finally { unlocking.value = false }
+}
 const drawPad = ref<{ toCanvas(): HTMLCanvasElement | null }>()
 
 const initials = computed(() => props.signerName.split(/\s+/).filter(Boolean).map(w => w[0]!.toUpperCase()).join(''))
@@ -14,8 +35,10 @@ const typed = ref('')
 watch(open, (o) => {
   if (!o) return
   error.value = ''
-  tab.value = props.saved ? 'saved' : 'draw'
-  save.value = !props.saved
+  tab.value = showSavedTab.value ? 'saved' : 'draw'
+  save.value = props.saveOnly || !props.hasSaved
+  pin.value = props.knownPin ?? ''
+  unlockPin.value = ''
   typed.value = props.kind === 'initials' ? initials.value : props.signerName
 })
 
@@ -53,7 +76,11 @@ const typedPreview = computed(() => (import.meta.client && typed.value.trim() ? 
 
 function apply() {
   error.value = ''
-  if (tab.value === 'saved') return emit('apply', { useSaved: true, save: false })
+  if (tab.value === 'saved') {
+    if (!props.saved) { error.value = 'Enter your PIN to unlock your saved ' + props.kind; return }
+    return emit('apply', { useSaved: true, save: false })
+  }
+  if (save.value && !/^\d{6,12}$/.test(pin.value)) { error.value = props.hasPin ? 'Enter your PIN (6 to 12 digits) to save' : 'Choose a PIN of 6 to 12 digits to protect your saved ' + props.kind; return }
   let c: HTMLCanvasElement | null = null
   if (tab.value === 'draw') { const raw = drawPad.value?.toCanvas(); c = raw ? trimCanvas(raw) : null }
   if (tab.value === 'type') c = typed.value.trim() ? renderTyped(typed.value.trim()) : null
@@ -61,11 +88,11 @@ function apply() {
   if (!c) { error.value = 'Nothing to apply yet'; return }
   const value = c.toDataURL('image/png')
   if (value.length > 2.7e6) { error.value = 'Signature image is too large; try a smaller image'; return }
-  emit('apply', { value, save: save.value })
+  emit('apply', { value, save: save.value, pin: save.value ? pin.value : undefined })
 }
 
 const items = computed(() => [
-  ...(props.saved ? [{ label: 'Saved', value: 'saved', icon: 'i-lucide-bookmark', slot: 'saved' as const }] : []),
+  ...(showSavedTab.value ? [{ label: 'Saved', value: 'saved', icon: 'i-lucide-bookmark', slot: 'saved' as const }] : []),
   { label: 'Draw', value: 'draw', icon: 'i-lucide-pen-line', slot: 'draw' as const },
   { label: 'Type', value: 'type', icon: 'i-lucide-type', slot: 'type' as const },
   { label: 'Upload', value: 'upload', icon: 'i-lucide-upload', slot: 'upload' as const }
@@ -77,10 +104,19 @@ const items = computed(() => [
     <template #body>
       <UTabs v-model="tab" :items="items" class="w-full">
         <template #saved>
-          <div class="rounded-md border border-default bg-white p-4 flex justify-center">
-            <img :src="saved" alt="Saved signature" class="max-h-32">
-          </div>
-          <p class="text-xs text-muted mt-2">Your saved {{ kind }}. Pick another tab to replace it.</p>
+          <template v-if="saved">
+            <div class="rounded-md border border-default bg-white p-4 flex justify-center">
+              <img :src="saved" alt="Saved signature" class="max-h-32">
+            </div>
+            <p class="text-xs text-muted mt-2">Your saved {{ kind }}. Pick another tab to replace it.</p>
+          </template>
+          <form v-else class="space-y-2" @submit.prevent="doUnlock">
+            <p class="text-sm">Your saved {{ kind }} is locked. Enter your PIN to use it.</p>
+            <div class="flex gap-2">
+              <UInput v-model="unlockPin" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN" class="flex-1" />
+              <UButton type="submit" icon="i-lucide-lock-open" :loading="unlocking">Unlock</UButton>
+            </div>
+          </form>
         </template>
         <template #draw>
           <DrawPad ref="drawPad" />
@@ -108,8 +144,12 @@ const items = computed(() => [
       <UAlert v-if="error" color="error" variant="subtle" :title="error" class="mt-3" />
     </template>
     <template #footer>
-      <div class="flex w-full items-center justify-between">
-        <UCheckbox v-if="tab !== 'saved'" v-model="save" :label="`Save as my ${kind} for next time`" />
+      <div class="flex w-full flex-wrap items-center justify-between gap-2">
+        <div v-if="tab !== 'saved'" class="flex flex-wrap items-center gap-2">
+          <UCheckbox v-if="!saveOnly" v-model="save" :label="`Save as my ${kind}`" />
+          <UInput v-if="save" v-model="pin" type="password" inputmode="numeric" autocomplete="off" size="sm" class="w-40"
+            :placeholder="hasPin ? 'Your PIN' : 'Choose a PIN (6–12 digits)'" />
+        </div>
         <span v-else />
         <div class="flex gap-2">
           <UButton color="neutral" variant="ghost" @click="open = false">Cancel</UButton>

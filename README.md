@@ -31,9 +31,15 @@ Netlify limits: function requests are capped at about 6 MB, so PDF uploads are l
 
 ## How it works
 - **Admin** (password): upload, add signers, place fields, "Lock & get links", copy each link to its person, download the signed PDF. Lost a link? The link icon next to a signer issues a new one (the old one stops working).
-- **Signer** (link only, no account): fills only their own fields; "My signature" panel stores a signature/initials by email for reuse on later documents.
+- **Signer** (link only, no account): fills only their own fields. They can save a signature/initials for later documents, protected by a **PIN they choose** (6–12 digits). A saved signature can't be seen or used without that PIN; 5 wrong tries lock it for 30 minutes. "Forgot PIN" removes the saved signature so they can save a new one.
 - **Server**: only receives the signature image + field id, checks the link owns the field, and composes the PDF itself with pdf-lib. Field positions are stored in PDF points, so rotated pages and crop boxes line up.
 - **Output**: flattened PDF + audit page (signers, times, IPs, browsers, original SHA-256). The signed file's SHA-256 is shown on the document page.
+
+## Security notes
+- `NUXT_ADMIN_PASSWORD` must be at least 12 characters in production. Login locks an IP out for 15 minutes after 8 wrong passwords.
+- On Netlify the client IP comes from Netlify's own header. In Docker behind your own reverse proxy, set `TRUST_PROXY=1` so the real client IP (from `X-Forwarded-For`) is used; without a proxy leave it unset.
+- If a signed PDF can't be built (e.g. a timeout), the document page shows **Create signed PDF** to retry; the last signer's page offers the same.
+- Date fields use the signer's own timezone.
 
 ## Limits
 - Electronic signature with an audit trail, not a certificate-based (PKCS#7) digital signature.
