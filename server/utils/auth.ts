@@ -24,3 +24,15 @@ export function pdfResponse(event: H3Event, title: string, signed: boolean) {
     'content-disposition': `${getQuery(event).download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(title)}${signed ? '-signed' : ''}.pdf`
   })
 }
+
+/**
+ * The caller's IP. On Netlify, `x-nf-client-connection-ip` is set by Netlify's edge; X-Forwarded-For
+ * is not used because a client can put anything in it (which would let them dodge the login lockout).
+ * Behind your own reverse proxy (Docker), set TRUST_PROXY=1 to read X-Forwarded-For instead.
+ */
+export function clientIp(event: H3Event): string | null {
+  // Only trust Netlify's header when built for Netlify; elsewhere a client could send it.
+  const nf = useRuntimeConfig().fileStorage === 'netlify-blobs' ? getRequestHeader(event, 'x-nf-client-connection-ip') : undefined
+  if (nf) return nf
+  return getRequestIP(event, { xForwardedFor: process.env.TRUST_PROXY === '1' }) ?? null
+}
