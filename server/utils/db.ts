@@ -7,7 +7,8 @@ type Params = unknown[]
 export interface Db {
   all<T = any>(sql: string, params?: Params): Promise<T[]>
   get<T = any>(sql: string, params?: Params): Promise<T | undefined>
-  run(sql: string, params?: Params): Promise<void>
+  /** Returns the number of affected rows. */
+  run(sql: string, params?: Params): Promise<number>
   /** Runs the statements atomically. */
   batch(statements: [string, Params?][]): Promise<void>
 }
@@ -24,7 +25,8 @@ const TABLES = (pg: boolean) => `
     final_sha256 TEXT,
     created_at TEXT NOT NULL,
     sent_at TEXT,
-    completed_at TEXT
+    completed_at TEXT,
+    finalizing_at TEXT
   );
   CREATE TABLE IF NOT EXISTS signers (
     id TEXT PRIMARY KEY,
@@ -55,6 +57,17 @@ const TABLES = (pg: boolean) => `
     updated_at TEXT NOT NULL,
     PRIMARY KEY (email, kind)
   );
+  CREATE TABLE IF NOT EXISTS signature_pins (
+    email TEXT PRIMARY KEY,
+    pin_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS throttle (
+    key TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL DEFAULT 0,
+    window_start TEXT NOT NULL,
+    locked_until TEXT
+  );
   CREATE TABLE IF NOT EXISTS events (
     id ${pg ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT'},
     document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -74,20 +87,25 @@ export function databaseUrl() {
   return process.env.NETLIFY_DB_URL || process.env.DATABASE_URL || ''
 }
 
+// Column additions for databases created before they existed (Netlify gets these from migrations).
+const PG_UPGRADES = ['ALTER TABLE documents ADD COLUMN IF NOT EXISTS finalizing_at TEXT']
+
 async function createPostgres(url: string): Promise<Db> {
   const { getDatabase } = await import('@netlify/database')
   const { pool } = getDatabase({ connectionString: url })
   const toPg = (q: string) => { let i = 0; return q.replace(/\?/g, () => `$${++i}`) }
-  const query = async (q: string, p: Params = []) => (await (pool as any).query(toPg(q), p)).rows as any[]
+  const exec = async (q: string, p: Params = []) => await (pool as any).query(toPg(q), p) as { rows: any[]; rowCount: number | null }
+  const query = async (q: string, p: Params = []) => (await exec(q, p)).rows
   // On Netlify the schema comes from netlify/database/migrations (applied on deploy).
   // For a plain DATABASE_URL, create the tables here.
   if (!process.env.NETLIFY_DB_URL) {
     for (const stmt of TABLES(true).split(';').map(s => s.trim()).filter(Boolean)) await query(stmt)
+    for (const stmt of PG_UPGRADES) await query(stmt)
   }
   return {
     all: (q, p) => query(q, p),
     get: async (q, p) => (await query(q, p))[0],
-    run: async (q, p) => { await query(q, p) },
+    run: async (q, p) => (await exec(q, p)).rowCount ?? 0,
     batch: async (stmts) => {
       const client = await (pool as any).connect()
       try {
@@ -110,13 +128,14 @@ async function createSqlite(): Promise<Db> {
   const db = new DatabaseSync(join(dataDir(), 'app.db'))
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
   db.exec(TABLES(false))
-  const cols = db.prepare('PRAGMA table_info(signers)').all() as any[]
-  if (!cols.some(c => c.name === 'position')) db.exec('ALTER TABLE signers ADD COLUMN position INTEGER NOT NULL DEFAULT 0')
+  const hasColumn = (table: string, col: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as any[]).some(c => c.name === col)
+  if (!hasColumn('signers', 'position')) db.exec('ALTER TABLE signers ADD COLUMN position INTEGER NOT NULL DEFAULT 0')
+  if (!hasColumn('documents', 'finalizing_at')) db.exec('ALTER TABLE documents ADD COLUMN finalizing_at TEXT')
   const args = (p: Params) => p as any[]
   return {
     all: async (q, p = []) => db.prepare(q).all(...args(p)) as any[],
     get: async (q, p = []) => db.prepare(q).get(...args(p)) as any,
-    run: async (q, p = []) => { db.prepare(q).run(...args(p)) },
+    run: async (q, p = []) => Number(db.prepare(q).run(...args(p)).changes),
     batch: async (stmts) => {
       db.exec('BEGIN')
       try {
@@ -144,7 +163,7 @@ export const now = () => new Date().toISOString()
 export async function logEvent(documentId: string, type: string, event?: any, signerId?: string | null) {
   await (await useDb()).run('INSERT INTO events (document_id, signer_id, type, ip, user_agent, at) VALUES (?,?,?,?,?,?)', [
     documentId, signerId ?? null, type,
-    event ? (getRequestIP(event, { xForwardedFor: true }) ?? null) : null,
+    event ? clientIp(event) : null,
     event ? (getRequestHeader(event, 'user-agent') ?? null) : null,
     now()
   ])
