@@ -12,8 +12,8 @@
     "postinstall": "nuxt prepare"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.2",
     "@netlify/blobs": "^11.1.13",
+    "@netlify/database": "^2.0.4",
     "@nuxt/ui": "^4.13.2",
     "nuxt": "^4.7.1",
     "pdf-lib": "^1.17.1",

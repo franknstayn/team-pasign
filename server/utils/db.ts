@@ -1,4 +1,4 @@
-// Small async DB adapter: SQLite (node:sqlite) for local/Docker, Postgres (Neon / Netlify DB) when a database URL is set.
+// Small async DB adapter: SQLite (node:sqlite) for local/Docker, Postgres (Netlify Database or any DATABASE_URL) when a URL is set.
 // Queries use `?` placeholders; they are rewritten to $1, $2... for Postgres.
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -69,20 +69,38 @@ export function dataDir() {
   return resolve(useRuntimeConfig().dataDir || './data')
 }
 
+/** Netlify Database sets NETLIFY_DB_URL; DATABASE_URL works for any other Postgres. */
 export function databaseUrl() {
-  return process.env.DATABASE_URL || process.env.NETLIFY_DATABASE_URL || ''
+  return process.env.NETLIFY_DB_URL || process.env.DATABASE_URL || ''
 }
 
 async function createPostgres(url: string): Promise<Db> {
-  const { neon } = await import('@neondatabase/serverless')
-  const sql = neon(url)
+  const { getDatabase } = await import('@netlify/database')
+  const { pool } = getDatabase({ connectionString: url })
   const toPg = (q: string) => { let i = 0; return q.replace(/\?/g, () => `$${++i}`) }
-  for (const stmt of TABLES(true).split(';').map(s => s.trim()).filter(Boolean)) await sql.query(stmt)
+  const query = async (q: string, p: Params = []) => (await (pool as any).query(toPg(q), p)).rows as any[]
+  // On Netlify the schema comes from netlify/database/migrations (applied on deploy).
+  // For a plain DATABASE_URL, create the tables here.
+  if (!process.env.NETLIFY_DB_URL) {
+    for (const stmt of TABLES(true).split(';').map(s => s.trim()).filter(Boolean)) await query(stmt)
+  }
   return {
-    all: async (q, p = []) => (await sql.query(toPg(q), p)) as any[],
-    get: async (q, p = []) => ((await sql.query(toPg(q), p)) as any[])[0],
-    run: async (q, p = []) => { await sql.query(toPg(q), p) },
-    batch: async (stmts) => { await sql.transaction(stmts.map(([q, p = []]) => sql.query(toPg(q), p))) }
+    all: (q, p) => query(q, p),
+    get: async (q, p) => (await query(q, p))[0],
+    run: async (q, p) => { await query(q, p) },
+    batch: async (stmts) => {
+      const client = await (pool as any).connect()
+      try {
+        await client.query('BEGIN')
+        for (const [q, p = []] of stmts) await client.query(toPg(q), p)
+        await client.query('COMMIT')
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw e
+      } finally {
+        client.release()
+      }
+    }
   }
 }
 
@@ -114,7 +132,7 @@ export function useDb(): Promise<Db> {
   if (!_db) {
     const url = databaseUrl()
     if (!url && useRuntimeConfig().fileStorage === 'netlify-blobs') {
-      throw createError({ statusCode: 500, statusMessage: 'No database configured. Run `netlify db init` or set DATABASE_URL.' })
+      throw createError({ statusCode: 500, statusMessage: 'No database configured. Redeploy so Netlify provisions Netlify Database, or set DATABASE_URL.' })
     }
     _db = (url ? createPostgres(url) : createSqlite()).catch((e) => { _db = undefined; throw e })
   }
