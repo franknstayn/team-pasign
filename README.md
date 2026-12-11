@@ -18,12 +18,14 @@ docker compose up -d --build
 Data (SQLite DB + PDFs) lives in the `pasign-data` volume. Set `NUXT_PUBLIC_PUBLIC_URL` to the address people will open, so links point there. Put it behind HTTPS for anything beyond a trusted LAN.
 
 ## Deploy on Netlify
-On Netlify the app stores PDFs in **Netlify Blobs** and its data in **Postgres** (Netlify DB / Neon). Locally and in Docker it keeps using SQLite and the `data/` folder.
+On Netlify the app stores PDFs in **Netlify Blobs** and its data in **Netlify Database** (Postgres). Locally and in Docker it keeps using SQLite and the `data/` folder.
 
 1. Push this folder to a Git repo and create a Netlify site from it (`netlify.toml` already sets the build).
-2. Add a database: in the Netlify UI, or `netlify db init` with the Netlify CLI. That sets `NETLIFY_DATABASE_URL`. Any Neon database works too, through `DATABASE_URL`. Tables are created on first request.
+2. Database: nothing to do. Because `@netlify/database` is a dependency, Netlify provisions the database on deploy and applies `netlify/database/migrations/` (sets `NETLIFY_DB_URL`). You can also create it first under Data & Storage → Database. Any other Postgres works through `DATABASE_URL` (tables are then created on first request).
 3. In Site settings → Environment variables, set `NUXT_ADMIN_PASSWORD`, `NUXT_SESSION_SECRET` and `NUXT_PUBLIC_PUBLIC_URL` (your site URL, e.g. `https://your-site.netlify.app`).
 4. Deploy. Blobs need no setup.
+
+Schema changes: add a new migration file (`<number>_<slug>.sql`, sorting after the existing ones) and update `TABLES` in `server/utils/db.ts` to match. Never edit a migration that has already been applied.
 
 Netlify limits: function requests are capped at about 6 MB, so PDF uploads are limited to 4 MB there (`NUXT_PUBLIC_MAX_UPLOAD_MB`). Very large PDFs may also hit the function time limit when the signed file is built.
 
