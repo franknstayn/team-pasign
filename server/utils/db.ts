@@ -90,17 +90,25 @@ export function databaseUrl() {
 // Column additions for databases created before they existed (Netlify gets these from migrations).
 const PG_UPGRADES = ['ALTER TABLE documents ADD COLUMN IF NOT EXISTS finalizing_at TEXT']
 
+// One 'viewed' event per signer, enforced by the database. Drops duplicates left by older versions first.
+const ONE_VIEW_INDEX = [
+  "DELETE FROM events WHERE type = 'viewed' AND id NOT IN (SELECT MIN(id) FROM events WHERE type = 'viewed' GROUP BY signer_id)",
+  "CREATE UNIQUE INDEX IF NOT EXISTS events_one_view ON events (signer_id) WHERE type = 'viewed'"
+]
+
 async function createPostgres(url: string): Promise<Db> {
   const { getDatabase } = await import('@netlify/database')
   const { pool } = getDatabase({ connectionString: url })
-  const toPg = (q: string) => { let i = 0; return q.replace(/\?/g, () => `$${++i}`) }
+  // `?` -> `$n`, leaving '...' string literals untouched. Postgres JSON operators (`?`, `?|`, `?&`)
+  // can't be used in queries here; write them as functions (jsonb_exists etc.) instead.
+  const toPg = (q: string) => { let i = 0; return q.replace(/'(?:[^']|'')*'|\?/g, m => m === '?' ? `$${++i}` : m) }
   const exec = async (q: string, p: Params = []) => await (pool as any).query(toPg(q), p) as { rows: any[]; rowCount: number | null }
   const query = async (q: string, p: Params = []) => (await exec(q, p)).rows
   // On Netlify the schema comes from netlify/database/migrations (applied on deploy).
   // For a plain DATABASE_URL, create the tables here.
   if (!process.env.NETLIFY_DB_URL) {
     for (const stmt of TABLES(true).split(';').map(s => s.trim()).filter(Boolean)) await query(stmt)
-    for (const stmt of PG_UPGRADES) await query(stmt)
+    for (const stmt of [...PG_UPGRADES, ...ONE_VIEW_INDEX]) await query(stmt)
   }
   return {
     all: (q, p) => query(q, p),
@@ -131,6 +139,7 @@ async function createSqlite(): Promise<Db> {
   const hasColumn = (table: string, col: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as any[]).some(c => c.name === col)
   if (!hasColumn('signers', 'position')) db.exec('ALTER TABLE signers ADD COLUMN position INTEGER NOT NULL DEFAULT 0')
   if (!hasColumn('documents', 'finalizing_at')) db.exec('ALTER TABLE documents ADD COLUMN finalizing_at TEXT')
+  for (const stmt of ONE_VIEW_INDEX) db.exec(stmt)
   const args = (p: Params) => p as any[]
   return {
     all: async (q, p = []) => db.prepare(q).all(...args(p)) as any[],
