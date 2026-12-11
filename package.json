@@ -1,0 +1,31 @@
+{
+  "name": "team-pasign",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "nuxt dev",
+    "build": "nuxt build",
+    "preview": "node .output/server/index.mjs",
+    "postinstall": "nuxt prepare"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "@netlify/blobs": "^11.1.13",
+    "@nuxt/ui": "^4.13.2",
+    "nuxt": "^4.7.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "signature_pad": "^5.1.9",
+    "tailwindcss": "^4.3.5",
+    "unstorage": "^1.17.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3",
+    "vue-tsc": "^3.4.1"
+  },
+  "packageManager": "pnpm@10.33.0"
+}
