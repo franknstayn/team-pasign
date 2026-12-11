@@ -34,7 +34,7 @@ async function logout() {
   await $fetch('/api/auth/logout', { method: 'POST' })
   await navigateTo('/login')
 }
-const statusColor = { draft: 'neutral', sent: 'warning', completed: 'success' } as const
+const statusColor = { draft: 'neutral', sent: 'warning', finalizing: 'info', completed: 'success' } as const
 </script>
 
 <template>
